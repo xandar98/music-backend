@@ -1,8 +1,8 @@
 import os
 import threading
-import requests
 from flask import Flask, request, jsonify
 from flask_cors import CORS
+from yt_dlp import YoutubeDL
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
@@ -12,43 +12,33 @@ CORS(app)
 BOT_TOKEN = "9018979785:AAF1zJRlrsDaZ94ddQsVShhhi7faZmm1Ooo"
 MINI_APP_URL = "https://xandar98.github.io/Must-Player/"
 
-PIPED_HOSTS = [
-    "https://pipedapi.kavin.rocks",
-    "https://api.piped.private.coffee",
-    "https://pipedapi.tokhmi.xyz"
-]
-
-def get_audio_info(query):
-    clean_query = query.strip()
-    for host in PIPED_HOSTS:
-        try:
-            s_res = requests.get(f"{host}/search?q={requests.utils.quote(clean_query)}&filter=music_songs", timeout=6)
-            if s_res.status_code != 200:
-                continue
-            items = s_res.json().get('items', [])
-            if not items:
-                continue
-            
-            vid_url = items[0].get('url', '')
-            vid_id = vid_url.replace('/watch?v=', '') if '/watch?v=' in vid_url else vid_url
-            
-            v_res = requests.get(f"{host}/streams/{vid_id}", timeout=6)
-            if v_res.status_code != 200:
-                continue
-            v_data = v_res.json()
-            
-            audio_streams = v_data.get('audioStreams', [])
-            if audio_streams:
-                best_audio = audio_streams[-1].get('url')
-                return {
-                    "title": v_data.get('title', items[0].get('title')),
-                    "channel": v_data.get('uploader', items[0].get('uploaderName')),
-                    "thumbnail": v_data.get('thumbnailUrl', items[0].get('thumbnail')),
-                    "stream_url": best_audio
-                }
-        except Exception:
-            continue
-    return None
+def extract_stream(query):
+    # iOS WebKit client bypass — avoids YouTube IP blocks and sign-in gates
+    ydl_opts = {
+        'format': 'bestaudio[ext=m4a]/bestaudio/best',
+        'noplaylist': True,
+        'quiet': True,
+        'default_search': 'ytsearch1:',
+        'extract_flat': False,
+        'extractor_args': {
+            'youtube': {
+                'player_client': ['ios', 'android']
+            }
+        },
+        'http_headers': {
+            'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+        }
+    }
+    with YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(query, download=False)
+        entry = info['entries'][0] if 'entries' in info and len(info['entries']) > 0 else info
+        
+        return {
+            "title": entry.get('title', 'Unknown Title'),
+            "channel": entry.get('uploader', 'Artist'),
+            "thumbnail": entry.get('thumbnail', ''),
+            "stream_url": entry.get('url', '')
+        }
 
 @app.route('/')
 def home():
@@ -68,11 +58,14 @@ def info_api():
     query = request.args.get('q', '').strip()
     if not query:
         return jsonify({"error": "No query"}), 400
-    
-    result = get_audio_info(query)
-    if result:
-        return jsonify(result), 200
-    return jsonify({"error": "Track not available"}), 502
+    try:
+        data = extract_stream(query)
+        if data.get('stream_url'):
+            return jsonify(data), 200
+        return jsonify({"error": "Stream not found"}), 404
+    except Exception as e:
+        print(f"Extraction error: {e}")
+        return jsonify({"error": str(e)}), 500
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [[InlineKeyboardButton("Open Music Player 🎵", web_app=WebAppInfo(url=MINI_APP_URL))]]
