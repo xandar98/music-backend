@@ -12,45 +12,50 @@ CORS(app)
 BOT_TOKEN = "9018979785:AAF1zJRlrsDaZ94ddQsVShhhi7faZmm1Ooo"
 MINI_APP_URL = "https://xandar98.github.io/Must-Player/"
 
-# Public Piped instances for direct stream resolving
-PIPED_INSTANCES = [
+PIPED_HOSTS = [
     "https://pipedapi.kavin.rocks",
     "https://api.piped.private.coffee",
-    "https://piped-api.lunar.icu"
+    "https://pipedapi.tokhmi.xyz"
 ]
 
-def search_piped(query):
-    for base in PIPED_INSTANCES:
+def get_audio_info(query):
+    clean_query = query.strip()
+    for host in PIPED_HOSTS:
         try:
-            res = requests.get(f"{base}/search?q={requests.utils.quote(query)}&filter=music_songs", timeout=6).json()
-            items = res.get('items', [])
-            if items:
-                first = items[0]
-                vid_id = first.get('url', '').replace('/watch?v=', '')
-                
-                # Fetch stream details
-                stream_res = requests.get(f"{base}/streams/{vid_id}", timeout=6).json()
-                audio_streams = stream_res.get('audioStreams', [])
-                if audio_streams:
-                    # Pick the best audio stream
-                    best_audio = audio_streams[-1].get('url')
-                    return {
-                        "title": stream_res.get('title', first.get('title')),
-                        "channel": stream_res.get('uploader', first.get('uploaderName')),
-                        "thumbnail": stream_res.get('thumbnailUrl', first.get('thumbnail')),
-                        "stream_url": best_audio
-                    }
+            s_res = requests.get(f"{host}/search?q={requests.utils.quote(clean_query)}&filter=music_songs", timeout=6)
+            if s_res.status_code != 200:
+                continue
+            items = s_res.json().get('items', [])
+            if not items:
+                continue
+            
+            vid_url = items[0].get('url', '')
+            vid_id = vid_url.replace('/watch?v=', '') if '/watch?v=' in vid_url else vid_url
+            
+            v_res = requests.get(f"{host}/streams/{vid_id}", timeout=6)
+            if v_res.status_code != 200:
+                continue
+            v_data = v_res.json()
+            
+            audio_streams = v_data.get('audioStreams', [])
+            if audio_streams:
+                best_audio = audio_streams[-1].get('url')
+                return {
+                    "title": v_data.get('title', items[0].get('title')),
+                    "channel": v_data.get('uploader', items[0].get('uploaderName')),
+                    "thumbnail": v_data.get('thumbnailUrl', items[0].get('thumbnail')),
+                    "stream_url": best_audio
+                }
         except Exception:
             continue
     return None
 
 @app.route('/')
 def home():
-    return jsonify({"status": "running"}), 200
+    return jsonify({"status": "active"}), 200
 
 @app.route('/trending', methods=['GET'])
 def trending_api():
-    # Fast reliable response
     return jsonify([
         {"title": "DILRUBA DILNASHEEN", "thumbnail": "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=300"},
         {"title": "Kalyani Shreya Ghoshal", "thumbnail": "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=300"},
@@ -60,19 +65,18 @@ def trending_api():
 
 @app.route('/info', methods=['GET'])
 def info_api():
-    query = request.args.get('q')
+    query = request.args.get('q', '').strip()
     if not query:
         return jsonify({"error": "No query"}), 400
     
-    data = search_piped(query)
-    if data and data.get("stream_url"):
-        return jsonify(data)
-    
-    return jsonify({"error": "Failed to extract stream"}), 502
+    result = get_audio_info(query)
+    if result:
+        return jsonify(result), 200
+    return jsonify({"error": "Track not available"}), 502
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [[InlineKeyboardButton("Open Music Player 🎵", web_app=WebAppInfo(url=MINI_APP_URL))]]
-    await update.message.reply_text("Tap to open player:", reply_markup=InlineKeyboardMarkup(keyboard))
+    await update.message.reply_text("Player khulte nicher button chapun:", reply_markup=InlineKeyboardMarkup(keyboard))
 
 def run_flask():
     port = int(os.environ.get("PORT", 5000))
