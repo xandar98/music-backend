@@ -1,6 +1,7 @@
 import os
 import threading
-from flask import Flask, request, jsonify
+import requests
+from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from yt_dlp import YoutubeDL
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
@@ -12,32 +13,26 @@ CORS(app)
 BOT_TOKEN = "9018979785:AAF1zJRlrsDaZ94ddQsVShhhi7faZmm1Ooo"
 MINI_APP_URL = "https://xandar98.github.io/Must-Player/"
 
-def search_yt(query, max_results=1):
+def get_yt_info(query):
     ydl_opts = {
-        'format': 'bestaudio/best',
+        'format': 'bestaudio[ext=m4a]/bestaudio/best',
         'noplaylist': True,
         'quiet': True,
-        'default_search': f'ytsearch{max_results}:',
-        'cookiefile': 'cookies.txt' if os.path.exists('cookies.txt') else None,
-        'extract_flat': False if max_results == 1 else 'in_playlist',
+        'default_search': 'ytsearch1:',
+        'extract_flat': False,
         'http_headers': {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         }
     }
     with YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(query, download=False)
-        entries = info.get('entries', [info])
-        results = []
-        for e in entries:
-            if not e: continue
-            results.append({
-                "id": e.get('id'),
-                "title": e.get('title', 'Unknown Title'),
-                "channel": e.get('uploader', 'YouTube Artist'),
-                "thumbnail": e.get('thumbnail') or (e.get('thumbnails', [{}])[-1].get('url', '')),
-                "stream_url": e.get('url', '')
-            })
-        return results
+        entry = info['entries'][0] if 'entries' in info and len(info['entries']) > 0 else info
+        return {
+            "title": entry.get('title', 'Unknown Title'),
+            "channel": entry.get('uploader', 'YouTube Artist'),
+            "thumbnail": entry.get('thumbnail', ''),
+            "raw_stream_url": entry.get('url', '')
+        }
 
 @app.route('/')
 def home():
@@ -47,25 +42,57 @@ def home():
 @app.route('/trending', methods=['GET'])
 def trending_api():
     try:
-        # Trending Hindi/Global hit songs fetch korbe
-        songs = search_yt("trending songs india music", max_results=8)
-        return jsonify(songs)
+        ydl_opts = {
+            'extract_flat': 'in_playlist',
+            'quiet': True,
+            'default_search': 'ytsearch8:'
+        }
+        with YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info("trending hindi songs", download=False)
+            results = []
+            for e in info.get('entries', []):
+                if not e: continue
+                results.append({
+                    "title": e.get('title', 'Music'),
+                    "thumbnail": e.get('thumbnails', [{}])[-1].get('url', '') if e.get('thumbnails') else ''
+                })
+            return jsonify(results)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-# Direct Search / Play API
-@app.route('/search', methods=['GET'])
-def search_api():
+# Info API
+@app.route('/info', methods=['GET'])
+def info_api():
     query = request.args.get('q')
     if not query:
         return jsonify({"error": "No query"}), 400
     try:
-        songs = search_yt(query, max_results=1)
-        if songs:
-            return jsonify(songs[0])
-        return jsonify({"error": "Not found"}), 404
+        data = get_yt_info(query)
+        # Frontend-ke amader server-er direct proxy stream link pathabo
+        return jsonify({
+            "title": data['title'],
+            "channel": data['channel'],
+            "thumbnail": data['thumbnail'],
+            "stream_url": f"https://music-backend-7nrd.onrender.com/stream?url={requests.utils.quote(data['raw_stream_url'])}"
+        })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+# Proxy Audio Stream (Bypasses YouTube 403 Forbidden & CORS)
+@app.route('/stream', methods=['GET'])
+def stream_proxy():
+    target_url = request.args.get('url')
+    if not target_url:
+        return "Missing URL", 400
+    
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+    }
+    req = requests.get(target_url, headers=headers, stream=True)
+    return Response(
+        req.iter_content(chunk_size=1024 * 32),
+        content_type=req.headers.get('content-type', 'audio/mp4')
+    )
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
