@@ -1,5 +1,4 @@
-python-telegram-bot
 flask
 flask-cors
-yt-dlp
-gunicorn
+requests
+python-telegram-bot
