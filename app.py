@@ -1,9 +1,8 @@
 import os
 import threading
 import requests
-from flask import Flask, request, jsonify, Response
+from flask import Flask, request, jsonify
 from flask_cors import CORS
-from yt_dlp import YoutubeDL
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
@@ -13,61 +12,37 @@ CORS(app)
 BOT_TOKEN = "9018979785:AAF1zJRlrsDaZ94ddQsVShhhi7faZmm1Ooo"
 MINI_APP_URL = "https://xandar98.github.io/Must-Player/"
 
-# Multiple reliable Invidious / Piped instances
-FALLBACK_APIS = [
-    "https://inv.tux.pizza/api/v1",
-    "https://invidious.nerdvpn.de/api/v1",
-    "https://invidious.projectsegfau.lt/api/v1"
+# Public Piped instances for direct stream resolving
+PIPED_INSTANCES = [
+    "https://pipedapi.kavin.rocks",
+    "https://api.piped.private.coffee",
+    "https://piped-api.lunar.icu"
 ]
 
-def search_and_get_audio(query):
-    # 1. Primary: yt-dlp with Android client spoofing (IP block bypass)
-    try:
-        ydl_opts = {
-            'format': 'bestaudio[ext=m4a]/bestaudio/best',
-            'noplaylist': True,
-            'quiet': True,
-            'default_search': 'ytsearch1:',
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['android', 'web']
-                }
-            },
-            'socket_timeout': 8
-        }
-        with YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(query, download=False)
-            entry = info['entries'][0] if 'entries' in info and len(info['entries']) > 0 else info
-            if entry and entry.get('url'):
-                return {
-                    "title": entry.get('title', 'Unknown Title'),
-                    "channel": entry.get('uploader', 'Artist'),
-                    "thumbnail": entry.get('thumbnail', ''),
-                    "raw_url": entry.get('url')
-                }
-    except Exception as e:
-        print(f"yt-dlp error: {e}")
-
-    # 2. Secondary: Public API fallback
-    for base_url in FALLBACK_APIS:
+def search_piped(query):
+    for base in PIPED_INSTANCES:
         try:
-            s_url = f"{base_url}/search?q={requests.utils.quote(query)}&type=video"
-            s_data = requests.get(s_url, timeout=5).json()
-            if s_data and len(s_data) > 0:
-                vid_id = s_data[0]['videoId']
-                v_data = requests.get(f"{base_url}/videos/{vid_id}", timeout=5).json()
-                audio_streams = [f for f in v_data.get('formatStreams', []) if 'audio' in f.get('type', '') or 'mp4' in f.get('container', '')]
-                stream_url = audio_streams[-1]['url'] if audio_streams else v_data['formatStreams'][0]['url']
-                return {
-                    "title": v_data.get('title'),
-                    "channel": v_data.get('author'),
-                    "thumbnail": v_data.get('videoThumbnails', [{}])[-1].get('url', ''),
-                    "raw_url": stream_url
-                }
+            res = requests.get(f"{base}/search?q={requests.utils.quote(query)}&filter=music_songs", timeout=6).json()
+            items = res.get('items', [])
+            if items:
+                first = items[0]
+                vid_id = first.get('url', '').replace('/watch?v=', '')
+                
+                # Fetch stream details
+                stream_res = requests.get(f"{base}/streams/{vid_id}", timeout=6).json()
+                audio_streams = stream_res.get('audioStreams', [])
+                if audio_streams:
+                    # Pick the best audio stream
+                    best_audio = audio_streams[-1].get('url')
+                    return {
+                        "title": stream_res.get('title', first.get('title')),
+                        "channel": stream_res.get('uploader', first.get('uploaderName')),
+                        "thumbnail": stream_res.get('thumbnailUrl', first.get('thumbnail')),
+                        "stream_url": best_audio
+                    }
         except Exception:
             continue
-
-    raise Exception("Streaming source not available")
+    return None
 
 @app.route('/')
 def home():
@@ -75,7 +50,7 @@ def home():
 
 @app.route('/trending', methods=['GET'])
 def trending_api():
-    # Reliable trending backup
+    # Fast reliable response
     return jsonify([
         {"title": "DILRUBA DILNASHEEN", "thumbnail": "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=300"},
         {"title": "Kalyani Shreya Ghoshal", "thumbnail": "https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=300"},
@@ -88,37 +63,12 @@ def info_api():
     query = request.args.get('q')
     if not query:
         return jsonify({"error": "No query"}), 400
-    try:
-        data = search_and_get_audio(query)
-        proxy_url = f"https://music-backend-7nrd.onrender.com/stream?url={requests.utils.quote(data['raw_url'])}"
-        return jsonify({
-            "title": data['title'],
-            "channel": data['channel'],
-            "thumbnail": data['thumbnail'],
-            "stream_url": proxy_url
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-@app.route('/stream', methods=['GET'])
-def stream_proxy():
-    target_url = request.args.get('url')
-    if not target_url:
-        return "Missing URL", 400
-    try:
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'
-        }
-        # Audio stream forward
-        req = requests.get(target_url, headers=headers, stream=True, timeout=15)
-        response_headers = {
-            'Content-Type': req.headers.get('content-type', 'audio/mp4'),
-            'Accept-Ranges': 'bytes',
-            'Access-Control-Allow-Origin': '*'
-        }
-        return Response(req.iter_content(chunk_size=1024 * 32), headers=response_headers)
-    except Exception as e:
-        return str(e), 500
+    
+    data = search_piped(query)
+    if data and data.get("stream_url"):
+        return jsonify(data)
+    
+    return jsonify({"error": "Failed to extract stream"}), 502
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [[InlineKeyboardButton("Open Music Player 🎵", web_app=WebAppInfo(url=MINI_APP_URL))]]
